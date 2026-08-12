@@ -1,6 +1,7 @@
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   FlatList,
   StyleSheet,
   Text,
@@ -10,14 +11,9 @@ import {
 } from 'react-native';
 
 import { api } from '../api/client';
-import {
-  mockClasses,
-  mockEleves,
-  mockMatieres,
-} from '../data/mock';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import { colors } from '../theme/colors';
-import { EvaluationType, Note } from '../types';
+import { Classe, Eleve, EvaluationType } from '../types';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'SaisieNotes'>;
 
@@ -28,39 +24,90 @@ const TYPES_EVALUATION: { valeur: EvaluationType; libelle: string }[] = [
   { valeur: 'examen', libelle: 'Examen' },
 ];
 
-const matiereParId = new Map(mockMatieres.map((m) => [m.id, m]));
+const NOTE_SUR = 20;
 
 const SaisieNotesScreen = ({ route }: Props) => {
+  const [classes, setClasses] = useState<Classe[]>([]);
   const [classeId, setClasseId] = useState(route.params.classeId);
   const [matiereId, setMatiereId] = useState(route.params.matiereId);
+
+  const [eleves, setEleves] = useState<Eleve[]>([]);
+  const [chargementClasses, setChargementClasses] = useState(true);
+  const [chargementEleves, setChargementEleves] = useState(true);
+  const [erreurChargement, setErreurChargement] = useState<string | null>(null);
+
   const [typeEval, setTypeEval] = useState<EvaluationType>('interrogation');
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [erreur, setErreur] = useState<string | null>(null);
   const [succes, setSucces] = useState<string | null>(null);
   const [enCours, setEnCours] = useState(false);
 
-  const eleves = useMemo(
-    () => mockEleves.filter((e) => e.classeId === classeId),
-    [classeId],
-  );
+  const charger = useCallback(async () => {
+    setChargementClasses(true);
+    setErreurChargement(null);
+    try {
+      const resultat = await api.mesClasses();
+      setClasses(resultat);
+      if (!resultat.some((c) => c.id === classeId) && resultat[0]) {
+        setClasseId(resultat[0].id);
+        const premiere = resultat[0].matieres[0];
+        if (premiere) setMatiereId(premiere.id);
+      }
+    } catch (e: unknown) {
+      setErreurChargement((e as { message?: string })?.message ?? 'Impossible de charger les classes.');
+    } finally {
+      setChargementClasses(false);
+    }
+  }, [classeId]);
 
-  const classesDisponibles = mockClasses.filter((c) =>
-    c.matieres.some((a) => a.matiereId === matiereId || c.id === classeId),
-  );
+  useEffect(() => {
+    charger();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    let actif = true;
+    setChargementEleves(true);
+    setErreur(null);
+    api
+      .effectifs(classeId)
+      .then((es) => {
+        if (actif) {
+          setEleves(es);
+          setNotes({});
+        }
+      })
+      .catch((e: unknown) => {
+        if (actif) setErreur((e as { message?: string })?.message ?? 'Impossible de charger les élèves.');
+      })
+      .finally(() => {
+        if (actif) setChargementEleves(false);
+      });
+    return () => {
+      actif = false;
+    };
+  }, [classeId]);
 
   const matieresClasse = useMemo(() => {
-    const classe = mockClasses.find((c) => c.id === classeId);
-    const ids = classe?.matieres.map((a) => a.matiereId) ?? [];
-    return mockMatieres.filter((m) => ids.includes(m.id));
-  }, [classeId]);
+    const classe = classes.find((c) => c.id === classeId);
+    return classe?.matieres ?? [];
+  }, [classes, classeId]);
+
+  const matiereNom = useMemo(() => {
+    for (const c of classes) {
+      const trouvee = c.matieres.find((m) => m.id === matiereId);
+      if (trouvee) return trouvee.libelle;
+    }
+    return matiereId;
+  }, [classes, matiereId]);
 
   const changerClasse = (id: string) => {
     setClasseId(id);
     setSucces(null);
     setErreur(null);
-    const nouvelleClasse = mockClasses.find((c) => c.id === id);
-    const premierId = nouvelleClasse?.matieres[0]?.matiereId;
-    if (premierId) setMatiereId(premierId);
+    const nouvelleClasse = classes.find((c) => c.id === id);
+    const premiere = nouvelleClasse?.matieres[0];
+    if (premiere) setMatiereId(premiere.id);
   };
 
   const setNote = (eleveId: string, texte: string) => {
@@ -77,19 +124,19 @@ const SaisieNotesScreen = ({ route }: Props) => {
       return;
     }
 
-    // Validation : chaque note saisie doit être un nombre entre 0 et 20.
-    const notesValides: Array<Pick<Note, 'eleveId' | 'valeur'>> = [];
+    // Validation : chaque note saisie doit être un nombre entre 0 et NOTE_SUR.
+    const notesValides: Array<{ eleveId: string; note: number }> = [];
     for (const eleve of eleves) {
       const saisie = notes[eleve.id]?.trim() ?? '';
       if (saisie === '') continue; // élève non noté : ignoré
       const valeur = Number(saisie.replace(',', '.'));
-      if (Number.isNaN(valeur) || valeur < 0 || valeur > 20) {
+      if (Number.isNaN(valeur) || valeur < 0 || valeur > NOTE_SUR) {
         setErreur(
-          `Note invalide pour ${eleve.prenom} ${eleve.nom} (0 à 20 attendu).`,
+          `Note invalide pour ${eleve.prenom} ${eleve.nom} (0 à ${NOTE_SUR} attendu).`,
         );
         return;
       }
-      notesValides.push({ eleveId: eleve.id, valeur });
+      notesValides.push({ eleveId: eleve.id, note: valeur });
     }
 
     if (notesValides.length === 0) {
@@ -99,29 +146,22 @@ const SaisieNotesScreen = ({ route }: Props) => {
 
     setEnCours(true);
     try {
-      // Vrai backend : POST /evaluations puis POST /notes (envoi groupé).
-      // En cas d'absence du serveur, on reste en démo (mock).
-      try {
-        const evaluation = await api.creerEvaluation({
-          classeId,
-          matiereId,
-          type: typeEval,
-          titre: `${TYPES_EVALUATION.find((t) => t.valeur === typeEval)?.libelle} — ${matiereParId.get(matiereId)?.nom ?? matiereId}`,
-          date: new Date().toISOString().slice(0, 10),
-          noteSur: 20,
-        });
-        await api.envoyerNotes(
-          evaluation.id,
-          notesValides.map((n) => ({ eleveId: n.eleveId, valeur: n.valeur, sur: 20 })),
-        );
-      } catch (e: unknown) {
-        const msg = (e as { message?: string })?.message ?? '';
-        if (!/joindre le serveur|Network|fetch/i.test(msg)) throw e;
-      }
+      // POST /enseignant/evaluations puis POST /evaluations/{id}/notes.
+      const evaluation = await api.creerEvaluation({
+        classeId,
+        matiereId,
+        type: typeEval,
+        libelle: `${TYPES_EVALUATION.find((t) => t.valeur === typeEval)?.libelle} — ${matiereNom}`,
+        dateEvaluation: new Date().toISOString().slice(0, 10),
+        noteSur: NOTE_SUR,
+      });
+      await api.envoyerNotes(
+        evaluation.id,
+        notesValides.map((n) => ({ eleveId: n.eleveId, note: n.note })),
+      );
       setNotes({});
-      const nomMatiere = matiereParId.get(matiereId)?.nom ?? matiereId;
       setSucces(
-        `${notesValides.length} note(s) sur 20 enregistrée(s) — ${typeEval}, ${nomMatiere}.`,
+        `${notesValides.length} note(s) sur ${NOTE_SUR} enregistrée(s) — ${typeEval}, ${matiereNom}.`,
       );
     } catch (e: unknown) {
       setErreur((e as { message?: string })?.message ?? 'Enregistrement impossible.');
@@ -130,7 +170,7 @@ const SaisieNotesScreen = ({ route }: Props) => {
     }
   };
 
-  const renderEleve = ({ item, index }: { item: (typeof eleves)[number]; index: number }) => (
+  const renderEleve = ({ item, index }: { item: Eleve; index: number }) => (
     <View style={[styles.ligne, index % 2 === 1 && styles.ligneAlt]}>
       <View style={styles.info}>
         <Text style={styles.nom}>
@@ -148,10 +188,29 @@ const SaisieNotesScreen = ({ route }: Props) => {
           placeholderTextColor={colors.border}
           maxLength={5}
         />
-        <Text style={styles.noteSur}>/20</Text>
+        <Text style={styles.noteSur}>/{NOTE_SUR}</Text>
       </View>
     </View>
   );
+
+  if (chargementClasses) {
+    return (
+      <View style={styles.centre}>
+        <ActivityIndicator size="large" color={colors.primary} />
+      </View>
+    );
+  }
+
+  if (erreurChargement) {
+    return (
+      <View style={styles.centre}>
+        <Text style={styles.erreur}>{erreurChargement}</Text>
+        <TouchableOpacity style={styles.boutonReessayer} onPress={charger}>
+          <Text style={styles.boutonReessayerText}>Réessayer</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
   return (
     <FlatList
@@ -164,7 +223,7 @@ const SaisieNotesScreen = ({ route }: Props) => {
         <View>
           <Text style={styles.label}>Classe</Text>
           <View style={styles.puceGroupe}>
-            {classesDisponibles.map((c) => (
+            {classes.map((c) => (
               <TouchableOpacity
                 key={c.id}
                 style={[styles.puce, c.id === classeId && styles.puceActive]}
@@ -186,10 +245,11 @@ const SaisieNotesScreen = ({ route }: Props) => {
                 onPress={() => {
                   setMatiereId(m.id);
                   setSucces(null);
+                  setErreur(null);
                 }}
               >
                 <Text style={[styles.puceText, m.id === matiereId && styles.puceTextActive]}>
-                  {m.abreviation}
+                  {m.abreviation || m.libelle}
                 </Text>
               </TouchableOpacity>
             ))}
@@ -213,8 +273,14 @@ const SaisieNotesScreen = ({ route }: Props) => {
           <View style={styles.separateur} />
 
           <Text style={styles.sectionTitre}>
-            Notes des élèves (sur 20)
+            Notes des élèves (sur {NOTE_SUR})
           </Text>
+
+          {chargementEleves ? (
+            <View style={styles.centrePetit}>
+              <ActivityIndicator color={colors.primary} />
+            </View>
+          ) : null}
 
           {erreur ? <Text style={styles.erreur}>{erreur}</Text> : null}
           {succes ? <Text style={styles.succes}>{succes}</Text> : null}
@@ -238,6 +304,23 @@ const SaisieNotesScreen = ({ route }: Props) => {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  centre: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+    backgroundColor: colors.background,
+  },
+  centrePetit: { paddingVertical: 12, alignItems: 'center' },
+  erreur: { color: colors.danger, fontSize: 13, marginBottom: 8, textAlign: 'center' },
+  succes: { color: colors.success, fontSize: 13, marginBottom: 8, textAlign: 'center' },
+  boutonReessayer: {
+    backgroundColor: colors.primary,
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 24,
+  },
+  boutonReessayerText: { color: colors.white, fontSize: 14, fontWeight: '600' },
   contenu: { padding: 16 },
   label: {
     fontSize: 13,
@@ -289,8 +372,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.white,
   },
   noteSur: { fontSize: 13, color: colors.textMuted, marginLeft: 4 },
-  erreur: { color: colors.danger, fontSize: 13, marginBottom: 8 },
-  succes: { color: colors.success, fontSize: 13, marginBottom: 8 },
   bouton: {
     marginTop: 12,
     backgroundColor: colors.primary,

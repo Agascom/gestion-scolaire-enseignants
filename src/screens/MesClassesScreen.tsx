@@ -1,6 +1,7 @@
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import React, { useLayoutEffect } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   FlatList,
   StyleSheet,
   Text,
@@ -8,28 +9,36 @@ import {
   View,
 } from 'react-native';
 
-import { mockClasses, mockEleves, mockMatieres } from '../data/mock';
+import { api } from '../api/client';
 import { RootStackParamList, useAuth } from '../navigation/AppNavigator';
 import { colors } from '../theme/colors';
-import { Matiere } from '../types';
+import { Classe } from '../types';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'MesClasses'>;
 
-const matiereParId = new Map<string, Matiere>(mockMatieres.map((m) => [m.id, m]));
-
-// TODO API : remplacer mockClasses/mockEleves par api.mesClasses() puis
-// charger les effectifs via api.effectifs(classe.id) au moment opportun.
-const ClassesPourAffichage = mockClasses.map((c) => ({
-  classe: c,
-  effectif: mockEleves.filter((e) => e.classeId === c.id).length,
-  matieres: c.matieres.map((a) => ({
-    affectation: a,
-    matiere: matiereParId.get(a.matiereId),
-  })),
-}));
-
 const MesClassesScreen = ({ navigation }: Props) => {
   const { enseignant, deconnecter } = useAuth();
+
+  const [classes, setClasses] = useState<Classe[]>([]);
+  const [chargement, setChargement] = useState(true);
+  const [erreur, setErreur] = useState<string | null>(null);
+
+  const charger = useCallback(async () => {
+    setChargement(true);
+    setErreur(null);
+    try {
+      const resultat = await api.mesClasses();
+      setClasses(resultat);
+    } catch (e: unknown) {
+      setErreur((e as { message?: string })?.message ?? 'Impossible de charger vos classes.');
+    } finally {
+      setChargement(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    charger();
+  }, [charger]);
 
   // Bouton de déconnexion dans le header.
   useLayoutEffect(() => {
@@ -45,18 +54,37 @@ const MesClassesScreen = ({ navigation }: Props) => {
   const openSaisieNotes = (classeId: string, matiereId: string) =>
     navigation.navigate('SaisieNotes', { classeId, matiereId });
 
+  if (chargement) {
+    return (
+      <View style={styles.centre}>
+        <ActivityIndicator size="large" color={colors.primary} />
+      </View>
+    );
+  }
+
+  if (erreur) {
+    return (
+      <View style={styles.centre}>
+        <Text style={styles.erreur}>{erreur}</Text>
+        <TouchableOpacity style={styles.boutonReessayer} onPress={charger}>
+          <Text style={styles.boutonReessayerText}>Réessayer</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.flex}>
       <View style={styles.entete}>
         <Text style={styles.salutation}>
           {enseignant?.prenom} {enseignant?.nom}
         </Text>
-        <Text style={styles.specialite}>{enseignant?.specialite} · Année 2025-2026</Text>
+        <Text style={styles.specialite}>{enseignant?.specialite}</Text>
       </View>
 
       <FlatList
-        data={ClassesPourAffichage}
-        keyExtractor={(item) => item.classe.id}
+        data={classes}
+        keyExtractor={(item) => item.id}
         contentContainerStyle={styles.liste}
         ListHeaderComponent={
           <Text style={styles.sectionTitle}>Mes classes et matières</Text>
@@ -65,14 +93,17 @@ const MesClassesScreen = ({ navigation }: Props) => {
           <View style={styles.carte}>
             <View style={styles.carteEntete}>
               <View style={styles.carteTitreBloc}>
-                <Text style={styles.carteTitre}>{item.classe.libelle}</Text>
+                <Text style={styles.carteTitre}>{item.libelle}</Text>
                 <Text style={styles.carteSousTitre}>
-                  {item.classe.salle} · {item.effectif} élèves
+                  {item.salle ? `${item.salle} · ` : ''}
+                  {item.effectif} élèves
                 </Text>
               </View>
               <TouchableOpacity
                 style={styles.boutonEffectifs}
-                onPress={() => navigation.navigate('Effectifs', { classeId: item.classe.id })}
+                onPress={() =>
+                  navigation.navigate('Effectifs', { classeId: item.id, libelle: item.libelle })
+                }
               >
                 <Text style={styles.boutonEffectifsText}>Effectifs →</Text>
               </TouchableOpacity>
@@ -80,15 +111,15 @@ const MesClassesScreen = ({ navigation }: Props) => {
 
             <View style={styles.separateur} />
 
-            {item.matieres.map(({ matiere, affectation }) => (
-              <View key={affectation.matiereId} style={styles.ligneMatiere}>
+            {item.matieres.map((matiere) => (
+              <View key={matiere.id} style={styles.ligneMatiere}>
                 <View style={styles.matiereInfo}>
-                  <Text style={styles.matiereNom}>{matiere?.nom ?? affectation.matiereId}</Text>
-                  <Text style={styles.matiereCoef}>Coefficient {affectation.coefficient}</Text>
+                  <Text style={styles.matiereNom}>{matiere.libelle}</Text>
+                  <Text style={styles.matiereCoef}>Coefficient {matiere.coefficient}</Text>
                 </View>
                 <TouchableOpacity
                   style={styles.boutonNotes}
-                  onPress={() => openSaisieNotes(item.classe.id, affectation.matiereId)}
+                  onPress={() => openSaisieNotes(item.id, matiere.id)}
                 >
                   <Text style={styles.boutonNotesText}>Saisie notes</Text>
                 </TouchableOpacity>
@@ -106,7 +137,7 @@ const MesClassesScreen = ({ navigation }: Props) => {
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.raccourci}
-                onPress={() => navigation.navigate('Absences', { classeId: item.classe.id })}
+                onPress={() => navigation.navigate('Absences', { classeId: item.id })}
               >
                 <Text style={styles.raccourciText}>Absences</Text>
               </TouchableOpacity>
@@ -120,6 +151,21 @@ const MesClassesScreen = ({ navigation }: Props) => {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  centre: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+    backgroundColor: colors.background,
+  },
+  erreur: { color: colors.danger, fontSize: 14, textAlign: 'center', marginBottom: 16 },
+  boutonReessayer: {
+    backgroundColor: colors.primary,
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 24,
+  },
+  boutonReessayerText: { color: colors.white, fontSize: 14, fontWeight: '600' },
   entete: {
     backgroundColor: colors.primary,
     paddingHorizontal: 16,

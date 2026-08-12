@@ -1,4 +1,5 @@
-// Types du domaine (conformes à la section 3/4 des spécifications Gabon).
+// Types du domaine — formes camelCase mappées depuis les réponses API (snake_case)
+// du backend Laravel (api/agascom.com/api/v1).
 
 export type EvaluationType =
   | 'interrogation'
@@ -6,93 +7,111 @@ export type EvaluationType =
   | 'composition'
   | 'examen';
 
-export type StatutEvaluation =
-  | 'brouillon'
-  | 'ouverte'
-  | 'cloturee'
-  | 'publiee';
-
 export type StatutAbsence = 'present' | 'absent';
 
+// Profil de l'enseignant connecté.
 export interface Enseignant {
   id: string;
   nom: string;
   prenom: string;
+  nomComplet?: string;
+  specialite: string;
   email: string;
   telephone: string;
-  specialite: string;
 }
 
+// Matière simple (référentiel ou embarqué dans une évaluation).
 export interface Matiere {
   id: string;
-  nom: string;
+  libelle: string;
   abreviation: string;
+  coefficientParDefaut?: number;
 }
 
-// Affectation Matière ↔ Classe ↔ Enseignant (avec coefficient, §4.5 / §4.6).
-export interface AffectationMatiere {
-  classeId: string;
-  matiereId: string;
+// Matière enseignée dans une classe (affectation avec coefficient).
+export interface MatiereClasse {
+  id: string;
+  libelle: string;
+  abreviation: string;
   coefficient: number;
 }
 
+// Classe où l'enseignant intervient (mesClasses).
 export interface Classe {
   id: string;
-  libelle: string; // ex. "5ème A"
-  niveau: string; // ex. "5ème"
-  section: string; // ex. "A"
-  anneeScolaire: string; // ex. "2025-2026"
+  libelle: string;
+  niveau: string;
+  anneeScolaire: string;
   salle: string;
-  matieres: AffectationMatiere[]; // matières que l'enseignant y enseigne
+  effectif: number;
+  matieres: MatiereClasse[];
 }
 
+// Élève inscrit dans une classe (effectifs).
 export interface Eleve {
   id: string;
-  matricule: string; // format ECOLE-ANNEE-SEQ, ex. GES-2026-001
+  matricule: string;
   nom: string;
   prenom: string;
   sexe: 'M' | 'F';
-  dateNaissance: string;
-  classeId: string;
 }
 
+// Évaluation (interrogation, devoir, composition, examen).
 export interface Evaluation {
   id: string;
+  type: EvaluationType;
+  libelle: string;
+  dateEvaluation: string; // format d/m/Y renvoyé par l'API
+  noteSur: number;
+  publiee: boolean;
+  classe?: string;
+  matiere?: Matiere;
+  trimestre?: string;
+  notesCount?: number;
+}
+
+// Payload de création d'une évaluation (POST /enseignant/evaluations).
+export interface CreerEvaluationPayload {
   classeId: string;
   matiereId: string;
   type: EvaluationType;
-  titre: string; // ex. "Interrogation 1 – Equations"
-  date: string; // YYYY-MM-DD
-  noteSur: number; // 20 par défaut dans le référentiel gabonais
-  statut: StatutEvaluation;
+  libelle: string;
+  dateEvaluation: string; // YYYY-MM-DD
+  noteSur: number;
+  trimestreId?: string;
 }
 
-export interface Note {
-  id: string;
-  evaluationId: string;
+// Ligne de note à envoyer (POST /evaluations/{id}/notes).
+export interface NoteSaisie {
   eleveId: string;
-  valeur: number; // note sur `noteSur` (20)
+  note: number;
+  appreciation?: string;
 }
 
+// Créneau d'emploi du temps de l'enseignant.
 export interface CreneauEmploiDuTemps {
   id: string;
-  jour: number; // 0 = Lundi … 5 = Samedi
-  plage: string; // label de plage horaire, ex. "07:30 - 09:30"
-  matiereId?: string;
-  classeId?: string;
-  salle?: string;
+  jour: string; // 'lundi' … 'samedi'
+  heureDebut: string; // HH:MM
+  heureFin: string; // HH:MM
+  classe: string;
+  matiere: string;
+  salle: string;
 }
 
+// Absence d'un élève (GET /enseignant/absences).
 export interface Absence {
   eleveId: string;
-  date: string; // YYYY-MM-DD
-  statut: StatutAbsence;
+  nomComplet?: string;
+  dateAbsence?: string; // format d/m/Y renvoyé par l'API
   justifiee: boolean;
   motif?: string;
+  statut?: StatutAbsence;
 }
 
+// Payload d'enregistrement groupé des absences (POST /enseignant/absences).
 export interface SaisieAbsencePayload {
   classeId: string;
-  date: string;
+  date: string; // YYYY-MM-DD
   absences: Absence[];
 }

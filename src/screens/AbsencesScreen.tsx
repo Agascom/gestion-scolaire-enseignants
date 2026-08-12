@@ -1,6 +1,7 @@
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   FlatList,
   StyleSheet,
   Text,
@@ -10,46 +11,66 @@ import {
 } from 'react-native';
 
 import { api } from '../api/client';
-import { mockAbsencesJour, mockEleves } from '../data/mock';
 import { RootStackParamList } from '../navigation/AppNavigator';
 import { colors } from '../theme/colors';
-import { StatutAbsence } from '../types';
+import { Absence, Eleve, StatutAbsence } from '../types';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Absences'>;
 
-const ABSENTS_PAR_DEFAUT = new Map(mockAbsencesJour.map((a) => [a.eleveId, a]));
+const dateDuJour = () => new Date().toISOString().slice(0, 10);
 
 const AbsencesScreen = ({ route }: Props) => {
   const { classeId } = route.params;
 
-  const eleves = useMemo(
-    () => mockEleves.filter((e) => e.classeId === classeId),
-    [classeId],
-  );
+  const [eleves, setEleves] = useState<Eleve[]>([]);
+  const [absencesExistantes, setAbsencesExistantes] = useState<Absence[]>([]);
+  const [chargement, setChargement] = useState(true);
+  const [erreurChargement, setErreurChargement] = useState<string | null>(null);
 
-  const dateDuJour = new Date().toISOString().slice(0, 10);
-
-  const [statuts, setStatuts] = useState<Record<string, StatutAbsence>>(() => {
-    const init: Record<string, StatutAbsence> = {};
-    for (const e of eleves) {
-      const defaut = ABSENTS_PAR_DEFAUT.get(e.id);
-      init[e.id] = defaut?.statut ?? 'present';
-    }
-    return init;
-  });
-  const [justifies, setJustifies] = useState<Record<string, boolean>>(() => {
-    const init: Record<string, boolean> = {};
-    for (const e of eleves) init[e.id] = ABSENTS_PAR_DEFAUT.get(e.id)?.justifiee ?? false;
-    return init;
-  });
-  const [motifs, setMotifs] = useState<Record<string, string>>(() => {
-    const init: Record<string, string> = {};
-    for (const e of eleves) init[e.id] = ABSENTS_PAR_DEFAUT.get(e.id)?.motif ?? '';
-    return init;
-  });
+  const [statuts, setStatuts] = useState<Record<string, StatutAbsence>>({});
+  const [justifies, setJustifies] = useState<Record<string, boolean>>({});
+  const [motifs, setMotifs] = useState<Record<string, string>>({});
   const [erreur, setErreur] = useState<string | null>(null);
   const [succes, setSucces] = useState<string | null>(null);
   const [enCours, setEnCours] = useState(false);
+
+  const date = useMemo(() => dateDuJour(), []);
+
+  const charger = useCallback(async () => {
+    setChargement(true);
+    setErreurChargement(null);
+    try {
+      // Créneaux déjà inscrits pour la date = élèves absents ; le reste = présents.
+      const [listeEleves, listeAbsences] = await Promise.all([
+        api.effectifs(classeId),
+        api.absences(classeId, date),
+      ]);
+      setEleves(listeEleves);
+      setAbsencesExistantes(listeAbsences);
+
+      const absentParEleve = new Map(listeAbsences.map((a) => [a.eleveId, a]));
+      const initStatuts: Record<string, StatutAbsence> = {};
+      const initJustifies: Record<string, boolean> = {};
+      const initMotifs: Record<string, string> = {};
+      for (const e of listeEleves) {
+        const abs = absentParEleve.get(e.id);
+        initStatuts[e.id] = abs ? 'absent' : 'present';
+        initJustifies[e.id] = abs?.justifiee ?? false;
+        initMotifs[e.id] = abs?.motif ?? '';
+      }
+      setStatuts(initStatuts);
+      setJustifies(initJustifies);
+      setMotifs(initMotifs);
+    } catch (e: unknown) {
+      setErreurChargement((e as { message?: string })?.message ?? 'Impossible de charger l\'appel.');
+    } finally {
+      setChargement(false);
+    }
+  }, [classeId, date]);
+
+  useEffect(() => {
+    charger();
+  }, [charger]);
 
   const basculerStatut = (eleveId: string) => {
     setSucces(null);
@@ -75,7 +96,7 @@ const AbsencesScreen = ({ route }: Props) => {
       .filter((e) => statuts[e.id] === 'absent')
       .map((e) => ({
         eleveId: e.id,
-        date: dateDuJour,
+        date,
         statut: 'absent' as StatutAbsence,
         justifiee: justifies[e.id] ?? false,
         motif: (motifs[e.id] ?? '').trim() || undefined,
@@ -88,14 +109,10 @@ const AbsencesScreen = ({ route }: Props) => {
 
     setEnCours(true);
     try {
-      // Vrai backend : POST /absences. En cas d'absence du serveur, démo (mock).
-      try {
-        await api.enregistrerAbsences({ classeId, date: dateDuJour, absences });
-      } catch (e: unknown) {
-        const msg = (e as { message?: string })?.message ?? '';
-        if (!/joindre le serveur|Network|fetch/i.test(msg)) throw e;
-      }
-      setSucces(`${absences.length} absence(s) enregistrée(s) — date : ${dateDuJour}`);
+      // POST /enseignant/absences { classe_id, date, absences: [...] }.
+      const resultat = await api.enregistrerAbsences({ classeId, date, absences });
+      setSucces(`${resultat.crees} absence(s) enregistrée(s) — date : ${date}`);
+      setAbsencesExistantes(absences.map((a) => ({ eleveId: a.eleveId, justifiee: a.justifiee, motif: a.motif })));
     } catch (e: unknown) {
       setErreur((e as { message?: string })?.message ?? 'Enregistrement impossible.');
     } finally {
@@ -103,7 +120,7 @@ const AbsencesScreen = ({ route }: Props) => {
     }
   };
 
-  const renderEleve = ({ item, index }: { item: (typeof eleves)[number]; index: number }) => {
+  const renderEleve = ({ item, index }: { item: Eleve; index: number }) => {
     const absent = statuts[item.id] === 'absent';
     return (
       <View style={[styles.carte, absent && styles.carteAbsent]}>
@@ -166,18 +183,31 @@ const AbsencesScreen = ({ route }: Props) => {
   return (
     <View style={styles.flex}>
       <View style={styles.entete}>
-        <Text style={styles.titre}>Appel du {dateDuJour}</Text>
+        <Text style={styles.titre}>Appel du {date}</Text>
         <Text style={styles.sousTitre}>
           Touchez "Absent" pour chaque élève concerné · {eleves.length} élèves
         </Text>
       </View>
 
-      <FlatList
-        data={eleves}
-        keyExtractor={(item) => item.id}
-        contentContainerStyle={styles.liste}
-        renderItem={renderEleve}
-      />
+      {chargement ? (
+        <View style={styles.centre}>
+          <ActivityIndicator size="large" color={colors.primary} />
+        </View>
+      ) : erreurChargement ? (
+        <View style={styles.centre}>
+          <Text style={styles.erreur}>{erreurChargement}</Text>
+          <TouchableOpacity style={styles.boutonReessayer} onPress={charger}>
+            <Text style={styles.boutonReessayerText}>Réessayer</Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <FlatList
+          data={eleves}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={styles.liste}
+          renderItem={renderEleve}
+        />
+      )}
 
       <View style={styles.pied}>
         {erreur ? <Text style={styles.erreur}>{erreur}</Text> : null}
@@ -199,6 +229,21 @@ const AbsencesScreen = ({ route }: Props) => {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  centre: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  erreur: { color: colors.danger, fontSize: 14, textAlign: 'center', marginBottom: 16 },
+  succes: { color: colors.success, fontSize: 13, marginBottom: 8 },
+  boutonReessayer: {
+    backgroundColor: colors.primary,
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 24,
+  },
+  boutonReessayerText: { color: colors.white, fontSize: 14, fontWeight: '600' },
   entete: {
     backgroundColor: colors.surface,
     paddingHorizontal: 16,
@@ -270,8 +315,6 @@ const styles = StyleSheet.create({
     borderTopColor: colors.border,
     backgroundColor: colors.surface,
   },
-  erreur: { color: colors.danger, fontSize: 13, marginBottom: 8 },
-  succes: { color: colors.success, fontSize: 13, marginBottom: 8 },
   bouton: {
     backgroundColor: colors.primary,
     borderRadius: 12,

@@ -15,7 +15,7 @@ import { Enseignant } from '../types';
 export type RootStackParamList = {
   Login: undefined;
   MesClasses: undefined;
-  Effectifs: { classeId: string };
+  Effectifs: { classeId: string; libelle?: string };
   SaisieNotes: { classeId: string; matiereId: string };
   EmploiDuTemps: undefined;
   Absences: { classeId: string };

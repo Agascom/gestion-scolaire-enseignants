@@ -11,8 +11,7 @@ import {
   View,
 } from 'react-native';
 
-import { api } from '../api/client';
-import { mockEnseignant } from '../data/mock';
+import { login } from '../api/client';
 import { RootStackParamList, useAuth } from '../navigation/AppNavigator';
 import { colors } from '../theme/colors';
 
@@ -33,19 +32,9 @@ const LoginScreen = ({ navigation }: Props) => {
     setEnCours(true);
     setErreur(null);
     try {
-      // Vrai backend : POST /auth/login → { token, utilisateur }.
-      // En cas d'absence du serveur, on bascule sur le mock pour la démo.
-      let token = 'token-demo';
-      let utilisateur = mockEnseignant;
-      try {
-        const reponse = await api.login(email.trim(), password);
-        token = reponse.token;
-        utilisateur = reponse.utilisateur;
-      } catch (e: unknown) {
-        const msg = (e as { message?: string })?.message ?? '';
-        if (!/joindre le serveur|Network|fetch|expirée/i.test(msg)) throw e;
-      }
-      await connecter(token, utilisateur);
+      // POST /auth/login → { token, token_type, user.profil_enseignant }.
+      const reponse = await login(email.trim(), password);
+      await connecter(reponse.token, reponse.user);
       // La garde d'auth dans AppNavigator bascule vers « Mes classes ».
       navigation.replace('MesClasses');
     } catch (e: unknown) {
@@ -104,10 +93,6 @@ const LoginScreen = ({ navigation }: Props) => {
             <Text style={styles.boutonText}>{enCours ? 'Connexion…' : 'Se connecter'}</Text>
           </TouchableOpacity>
         </View>
-
-        <Text style={styles.hint}>
-          Démo : saisissez n'importe quel identifiant / mot de passe non vide.
-        </Text>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -190,12 +175,6 @@ const styles = StyleSheet.create({
     color: colors.white,
     fontSize: 16,
     fontWeight: '700',
-  },
-  hint: {
-    marginTop: 20,
-    fontSize: 12,
-    color: colors.textMuted,
-    textAlign: 'center',
   },
 });
 
